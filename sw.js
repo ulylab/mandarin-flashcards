@@ -1,6 +1,6 @@
 // Offline support for GitHub Pages. Updating this file causes the cache to refresh.
-const CACHE = 'mandarin-flashcards-static-v22';
-const CORE = ['./', 'index.html', 'css/styles.css', 'css/deck.css', 'js/gesture.js', 'js/app.js',
+const CACHE = 'mandarin-flashcards-static-v23';
+const CORE = ['./', 'index.html', 'css/styles.css', 'css/deck.css?v=23', 'js/gesture.js', 'js/app.js?v=23',
   'js/storage.js', 'js/scheduler.js', 'js/banks.js', 'js/review.js',
   'js/review-model.js', 'js/review-curriculum.js',
   'js/listening.js', 'js/listening-model.js', 'js/daily-prep.js', 'js/vocab-lab.js', 'js/vocab-model.js',

@@ -8,7 +8,7 @@ body:has(#flashcardsView:not([hidden])) {overflow-x:clip;background:#f6f6f3}
 .app:has(#flashcardsView:not([hidden])) .top {height:clamp(60px,9dvh,82px)}
 .top>.mode-tabs .mode-tab {font-size:clamp(12px,3vw,14px)}
 #flashcardsView {
-  display:grid; grid-template-rows:auto minmax(0,1fr) auto auto;
+  display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(0,1fr) auto auto;
   gap:clamp(10px,1.85dvh,20px); min-height:0; padding:0; width:100%;
 }
 .session {display:flex;align-items:center;gap:12px;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
