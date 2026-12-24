@@ -1,3 +1,4 @@
+import {release, swipeLimit} from './gesture.js';
 import {state, saveHistory, saveStars, saveSettings, saveReview, exportProgress, importProgress, resetReviewHistory} from './storage.js';
 import {nextCard, grade} from './scheduler.js';
 import {resolveBanks, bankMemberships, compareBanks} from './banks.js';
@@ -7,12 +8,14 @@ const escapeHTML = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&
 let cards = [], current = null, flipped = false, direction = 'zh', recent = [], session = 0;
 let availableBanks = [];
 let reviewUI = null;
-let totalReviews = 0;
+let activeSpeech;
 let selectionCounts = {};
 let audioMuted = state.settings.audioMuted === true;
 function renderMute() { $('autoAudio').checked = !audioMuted; }
 const speechAvailable = typeof window !== 'undefined' && 'speechSynthesis' in window && 'SpeechSynthesisUtterance' in window;
 function stopAudio() {
+  activeSpeech = null;
+  $('audioBtn').classList.remove('playing');
   if (speechAvailable) window.speechSynthesis.cancel();
   const button = $('audioBtn');
   if (button) button.setAttribute('aria-label', 'Play Mandarin pronunciation');
@@ -20,7 +23,7 @@ function stopAudio() {
 function playAudio(text = current?.zh, rate = 0.85) {
   if (!text || !speechAvailable) return false;
   const synthesis = window.speechSynthesis;
-  synthesis.cancel();
+  stopAudio();
   const utterance = new SpeechSynthesisUtterance(text);
   utterance.lang = 'zh-CN';
   utterance.rate = Math.max(0.5,Math.min(1.2,rate));
@@ -28,6 +31,13 @@ function playAudio(text = current?.zh, rate = 0.85) {
   const voices = synthesis.getVoices();
   const voice = voices.find(v => /^zh[-_]CN$/i.test(v.lang)) || voices.find(v => /^zh/i.test(v.lang));
   if (voice) utterance.voice = voice;
+  activeSpeech = utterance;
+  utterance.onstart = () => {
+    if (activeSpeech === utterance) $('audioBtn').classList.add('playing');
+  };
+  utterance.onend = utterance.onerror = () => {
+    if (activeSpeech === utterance) $('audioBtn').classList.remove('playing');
+  };
   synthesis.speak(utterance);
   return true;
 }
@@ -128,7 +138,7 @@ function renderHistory() {
   const reviews = state.reviews;
   const practiced = Object.keys(state.history).filter(id => cards.some(c => String(c.id) === id)).length;
   const correct = reviews.filter(r => r.correct).length;
-  totalReviews = reviews.length;
+
   $('stats').textContent = `${practiced} of ${cards.length} cards practiced · ${reviews.length} saved reviews`;
   $('historyDetails').textContent = reviews.length ? `${Math.round(correct / reviews.length * 100)}% correct across recorded reviews` : 'Your review history will appear here.';
   const list = $('recentReviews'); list.replaceChildren();
@@ -154,6 +164,14 @@ function pick() {
 }
 function render() {
   const c = current;
+  const practiced = cards.reduce((n, item) => n + Number(!!state.history[item.id]), 0);
+  $('coverage').max = Math.max(1, cards.length);
+  $('coverage').value = practiced;
+  $('coverage').title = practiced + ' of ' + cards.length + ' cards practiced';
+  $('content').parentElement.scrollTop = 0;
+  $('card').setAttribute('aria-label', flipped ? 'Show front' : 'Reveal answer');
+  $('card').dataset.size = c?.zh?.length === 1 ? 'single' : c?.zh?.length <= 3 ? 'short' : 'long';
+  $('flashcardsView').classList.toggle('experienced', state.reviews.length >= 3);
   $('total').textContent = cards.length + ' cards';
   $('card').classList.remove('sentence-card','sentence-easy','sentence-medium','sentence-hard','test-card','is-flipped');
   $('difficultyBadge').hidden = !c || !['sentence','test'].includes(c.type);
@@ -170,7 +188,7 @@ function render() {
     $('tip').textContent = '';
     $('progressText').textContent = 'No matching cards';
     $('reviewNote').textContent = 'Select question banks or adjust your filters';
-    renderHistory(); return;
+    return;
   }
   $('star').textContent = state.stars[c.id] ? '★' : '☆';
   $('star').classList.toggle('active', Boolean(state.stars[c.id]));
@@ -189,12 +207,12 @@ function render() {
   }
   if (flipped) $('card').classList.add('is-flipped');
   $('tip').textContent = flipped ? 'Tap to see front' : 'Tap to reveal';
-  $('progressText').textContent = `Card ${session} · ${Object.keys(state.history).length} practiced`;
+  $('progressText').textContent = `Card ${session} · ${practiced} practiced`;
   const h = state.history[c.id];
   const previousReviews = Math.max(0, Number(h?.seen) || 0);
   $('seenBadge').textContent = previousReviews ? `#${previousReviews + 1}` : 'New';
   $('seenBadge').setAttribute('aria-label', previousReviews ? `Card appearance ${previousReviews + 1}` : 'New card, first appearance');
-  $('reviewNote').textContent = h ? (h.last === 'miss' ? 'This card needs review' : 'Previously answered correctly') : (isSentence ? 'New sentence' : isTest ? 'New exam practice question' : 'New vocabulary');
+  $('reviewNote').textContent = h ? (h.last === 'miss' ? 'Review again' : 'Previously correct') : (isSentence ? 'New sentence' : isTest ? 'New question' : 'New vocabulary');
   const wordClass = c.zh.length > 4 ? 'word phrase' : 'word';
   if (isTest) {
     const answers = c.choices.map((choice, i) =>
@@ -207,7 +225,6 @@ function render() {
     } else {
       $('content').innerHTML = `<div class="test-solution">CORRECT ANSWER · ${'ABC'[c.answer]}</div><div class="test-options">${answers}</div><div class="test-explanation">${escapeHTML(c.explanation)}</div><div class="test-zh" lang="zh-Hans">${escapeHTML(c.zh)}</div><div class="test-py">${escapeHTML(c.py)}</div><div class="test-translation">${escapeHTML(c.en)}</div>`;
     }
-    renderHistory();
     return;
   }
   if (isSentence) {
@@ -217,7 +234,6 @@ function render() {
       const parts = c.breakdown.map((piece,i) => `<div class="breakdown-row"><span class="breakdown-num">${i+1}</span><div class="breakdown-zh" lang="zh-Hans">${escapeHTML(piece.zh)}</div><div class="breakdown-py">${escapeHTML(piece.py)}</div><div class="breakdown-en">${escapeHTML(piece.en)}</div></div>`).join('');
       $('content').innerHTML = `<div class="sentence-answer-label">TRANSLATION</div><div class="sentence-translation">${escapeHTML(c.en)}</div><div class="sentence-answer-zh" lang="zh-Hans">${escapeHTML(c.zh)}</div><div class="sentence-answer-py">${escapeHTML(c.py)}</div><div class="sentence-answer-label breakdown-title">WORD-BY-WORD</div><div class="breakdown" aria-label="Word by word meaning">${parts}</div>`;
     }
-    renderHistory();
     return;
   }
   if (!flipped) {
@@ -232,15 +248,106 @@ function render() {
       ? `<div class="examples">${c.examples.map((ex,i) => `<div class="example"><div class="example-label">EXAMPLE ${i + 1}</div><div class="cn" lang="zh-Hans">${escapeHTML(ex[0])}</div><div class="py">${escapeHTML(ex[1])}</div><div class="en">${escapeHTML(ex[2])}</div><button class="example-play" type="button" data-example="${i}" aria-label="Play example ${i+1} in Mandarin">▶ Listen</button></div>`).join('')}</div>` : '';
     $('content').innerHTML = `${primary}<div class="answer-py">${escapeHTML(c.py)}</div>${examples}`;
   }
-  renderHistory();
 }
-function flip() { if (current) { stopAudio(); flipped = !flipped; render(); } }
-function rate(correct) {
-  if (!current) return;
+const reduced = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+let busy = false;
+let drag = null;
+
+async function animateCard(frames, duration, easing = 'ease-out') {
+  const card = $('card');
+  if (reduced() || !card.animate) return;
+  const animation = card.animate(frames, {duration, easing});
+  await animation.finished.catch(() => {});
+}
+
+async function flip() {
+  if (!current || busy || drag) return;
+  busy = true;
+  stopAudio();
+  const before = current;
+  const angle = flipped ? -1 : 1;
+  try {
+    await animateCard([{transform:'none'}, {transform:`perspective(1200px) rotateY(${angle*88}deg)`}], 130, 'ease-in');
+    if (before !== current) return;
+    flipped = !flipped;
+    render();
+    await animateCard([{transform:`perspective(1200px) rotateY(${-angle*88}deg)`}, {transform:'none'}], 150);
+  } finally { busy = false; }
+}
+
+function feedback(dx, strength) {
+  const badge = $('verdict');
+  badge.textContent = dx > 0 ? 'Got it' : 'Study again';
+  badge.classList.toggle('known', dx > 0);
+  badge.style.opacity = strength;
+  $('card').parentElement.style.setProperty('--pull', strength);
+}
+
+function clearDrag() {
+  $('card').style.transform = '';
+  $('verdict').style.opacity = 0;
+  $('card').parentElement.style.removeProperty('--pull');
+}
+
+async function rate(correct) {
+  if (!current || busy || drag) return;
+  busy = true;
+  const card = $('card');
+  const before = current;
   const id = String(current.id);
-  state.history[id] = grade(state.history[id], correct);
-  saveHistory(); saveReview(id, correct, state.history[id].due);
-  pick();
+  const sign = correct ? 1 : -1;
+  try {
+    stopAudio();
+    // Persist immediately, even if the tab closes during the exit.
+    state.history[id] = grade(state.history[id], correct);
+    saveHistory(); saveReview(id, correct, state.history[id].due);
+    feedback(sign, 1);
+    await animateCard([
+      {transform:card.style.transform || 'none', opacity:1},
+      {transform:`translateX(${sign * (innerWidth + card.offsetWidth) / 2}px) rotate(${sign*12}deg)`, opacity:0}
+    ], 190, 'ease-in');
+    clearDrag();
+    if (current !== before) return;
+    pick();
+    await animateCard([{transform:'scale(.96)', opacity:.6}, {transform:'none', opacity:1}], 160);
+  } finally { clearDrag(); busy = false; }
+}
+
+function wireCard(card) {
+  let suppressClick = false;
+  card.addEventListener('click', e => {
+    if (e.target.closest('button')) return;
+    if (!suppressClick || e.detail === 0) flip();
+    suppressClick = false;
+  });
+  card.addEventListener('pointerdown', e => {
+    if (busy || drag || !current || !e.isPrimary || e.button !== 0 || e.target.closest('button')) return;
+    suppressClick = false;
+    drag = {id:e.pointerId, x:e.clientX, y:e.clientY, t:e.timeStamp, width:card.offsetWidth, moved:false};
+    card.setPointerCapture(e.pointerId);
+  });
+  card.addEventListener('pointermove', e => {
+    if (drag?.id !== e.pointerId) return;
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    if (Math.max(Math.abs(dx), Math.abs(dy)) < 9 && !drag.moved) return;
+    drag.moved = true;
+    if (Math.abs(dx) <= Math.abs(dy) * 1.3) return clearDrag();
+    feedback(dx, Math.min(1, Math.abs(dx) / swipeLimit(drag.width)));
+    if (!reduced()) card.style.transform = `translateX(${dx}px) rotate(${Math.max(-10, Math.min(10, dx / drag.width * 22))}deg)`;
+  });
+  function finish(e) {
+    if (drag?.id !== e.pointerId) return;
+    const action = e.type === 'pointerup'
+      ? release(e.clientX-drag.x, e.clientY-drag.y, e.timeStamp-drag.t, drag.width)
+      : 'cancel';
+    suppressClick = drag.moved || action !== 'tap';
+    drag = null;
+    if (action === 'know' || action === 'miss') return rate(action === 'know');
+    const transform = card.style.transform;
+    clearDrag();
+    if (transform) animateCard([{transform}, {transform:'none'}], 210, 'cubic-bezier(.2,.9,.3,1.15)');
+  }
+  for (const name of ['pointerup','pointercancel','lostpointercapture']) card.addEventListener(name, finish);
 }
 function wireEvents() {
   $('autoAudio').addEventListener('change', () => { audioMuted = !$('autoAudio').checked; saveOptions(); if (audioMuted) stopAudio(); else if (current && !flipped && !$('flashcardsView').hidden && direction !== 'en') playAudio(current.zh); });
@@ -276,36 +383,24 @@ function wireEvents() {
   $('star').addEventListener('pointerdown', e => e.stopPropagation());
   $('star').addEventListener('pointerup', e => e.stopPropagation());
   $('star').onclick = e => {
-    e.stopPropagation(); if (!current) return;
+    e.stopPropagation(); if (!current || busy) return;
     const id=String(current.id); state.stars[id]=!state.stars[id];saveStars();
-    if ($('starredOnly').checked && !state.stars[id]) pick(); else render();
+    if ($('starredOnly').checked && !state.stars[id]) pick();
+    else {
+      $('star').textContent = state.stars[id] ? '★' : '☆';
+      $('star').classList.toggle('active', state.stars[id]);
+      $('star').setAttribute('aria-pressed', String(state.stars[id]));
+      $('star').setAttribute('aria-label', state.stars[id] ? 'Remove star' : 'Star this card');
+      $('starCount').textContent = Object.values(state.stars).filter(Boolean).length + ' saved';
+    }
   };
   $('miss').onclick = () => rate(false);
   $('know').onclick = () => rate(true);
-  $('card').onclick = flip;
-  const card = $('card');let start=null, dragged=false;
-  card.addEventListener('pointerdown',e=>{
-    if (e.target === $('star') || e.button !== 0) return;
-    start={x:e.clientX,y:e.clientY};dragged=false;
-    card.classList.add('dragging');
-  });
-  card.addEventListener('pointermove',e=>{
-    if(!start)return;
-    const dx=e.clientX-start.x,dy=e.clientY-start.y;
-    if(Math.abs(dx)>8 && Math.abs(dx)>Math.abs(dy)) card.style.transform=`translateX(${Math.max(-130,Math.min(130,dx))}px) rotate(${dx/28}deg)`;
-  });
-  card.addEventListener('pointerup',e=>{
-    if(!start)return;
-    const dx=e.clientX-start.x,dy=e.clientY-start.y;
-    start=null;card.classList.remove('dragging');card.style.transform='';
-    if(Math.abs(dx)>70 && Math.abs(dx)>Math.abs(dy)*1.2) {
-      dragged=true;rate(dx>0);setTimeout(()=>{dragged=false},160);
-    }
-  });
-  card.addEventListener('pointercancel',()=>{start=null;card.classList.remove('dragging');card.style.transform='';});
-  card.addEventListener('click',e=>{if(dragged){e.stopImmediatePropagation();dragged=false;}},true);
+  const card = $('card');
+  wireCard(card);
   document.addEventListener('keydown',e=>{
     if ($('flashcardsView').hidden) return;
+    if (e.repeat || e.altKey || e.ctrlKey || e.metaKey) return;
     if ($('overlay').classList.contains('open')) {if(e.key==='Escape') $('overlay').classList.remove('open');return;}
     if(e.key==='ArrowLeft'){e.preventDefault();rate(false);}
     else if(e.key==='ArrowRight'){e.preventDefault();rate(true);}
