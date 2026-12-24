@@ -1,4 +1,4 @@
-import {release, swipeLimit} from './gesture.js';
+import {bindGestures, playMotion, swipeLimit} from './gesture.js?v=24';
 import {state, saveHistory, saveStars, saveSettings, saveReview, exportProgress, importProgress, resetReviewHistory} from './storage.js';
 import {nextCard, grade} from './scheduler.js';
 import {resolveBanks, bankMemberships, compareBanks} from './banks.js';
@@ -151,6 +151,7 @@ function renderHistory() {
   showStorageStatus();
 }
 function pick() {
+  cancelGesture();
   stopAudio();
   const result = nextCard(cards, state.history, state.stars, options(), recent, Date.now(), Math.random, selectionCounts);
   selectionCounts = result.counts;
@@ -251,22 +252,22 @@ function render() {
 }
 const reduced = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 let busy = false;
-let drag = null;
+let cancelGesture = () => {};
 
 async function animateCard(frames, duration, easing = 'ease-out') {
   const card = $('card');
   if (reduced() || !card.animate) return;
-  const animation = card.animate(frames, {duration, easing});
-  await animation.finished.catch(() => {});
+  await playMotion(card, frames, duration, easing);
 }
 
 async function flip() {
-  if (!current || busy || drag) return;
+  if (!current || busy) return;
+  cancelGesture();
   busy = true;
-  stopAudio();
   const before = current;
   const angle = flipped ? -1 : 1;
   try {
+    stopAudio();
     await animateCard([{transform:'none'}, {transform:`perspective(1200px) rotateY(${angle*88}deg)`}], 130, 'ease-in');
     if (before !== current) return;
     flipped = !flipped;
@@ -290,7 +291,8 @@ function clearDrag() {
 }
 
 async function rate(correct) {
-  if (!current || busy || drag) return;
+  if (!current || busy) return;
+  cancelGesture();
   busy = true;
   const card = $('card');
   const before = current;
@@ -314,40 +316,27 @@ async function rate(correct) {
 }
 
 function wireCard(card) {
-  let suppressClick = false;
-  card.addEventListener('click', e => {
-    if (e.target.closest('button')) return;
-    if (!suppressClick || e.detail === 0) flip();
-    suppressClick = false;
-  });
-  card.addEventListener('pointerdown', e => {
-    if (busy || drag || !current || !e.isPrimary || e.button !== 0 || e.target.closest('button')) return;
-    suppressClick = false;
-    drag = {id:e.pointerId, x:e.clientX, y:e.clientY, t:e.timeStamp, width:card.offsetWidth, moved:false};
-    card.setPointerCapture(e.pointerId);
-  });
-  card.addEventListener('pointermove', e => {
-    if (drag?.id !== e.pointerId) return;
-    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
-    if (Math.max(Math.abs(dx), Math.abs(dy)) < 9 && !drag.moved) return;
-    drag.moved = true;
-    if (Math.abs(dx) <= Math.abs(dy) * 1.3) return clearDrag();
-    feedback(dx, Math.min(1, Math.abs(dx) / swipeLimit(drag.width)));
-    if (!reduced()) card.style.transform = `translateX(${dx}px) rotate(${Math.max(-10, Math.min(10, dx / drag.width * 22))}deg)`;
-  });
-  function finish(e) {
-    if (drag?.id !== e.pointerId) return;
-    const action = e.type === 'pointerup'
-      ? release(e.clientX-drag.x, e.clientY-drag.y, e.timeStamp-drag.t, drag.width)
-      : 'cancel';
-    suppressClick = drag.moved || action !== 'tap';
-    drag = null;
-    if (action === 'know' || action === 'miss') return rate(action === 'know');
-    const transform = card.style.transform;
-    clearDrag();
-    if (transform) animateCard([{transform}, {transform:'none'}], 210, 'cubic-bezier(.2,.9,.3,1.15)');
+  // Let the browser take vertical drags only when the answer actually scrolls.
+  const face = $('content').parentElement;
+  if ('ResizeObserver' in window) {
+    const sizing = new ResizeObserver(() => {
+      face.classList.toggle('fits', face.clientHeight > 0 && face.scrollHeight <= face.clientHeight);
+    });
+    for (const element of [face, $('content'), $('audioBtn')]) sizing.observe(element);
   }
-  for (const name of ['pointerup','pointercancel','lostpointercapture']) card.addEventListener(name, finish);
+  cancelGesture = bindGestures(card, {
+    enabled: () => !!current && !busy,
+    flip, grade:rate,
+    draw(dx, width) {
+      feedback(dx, Math.min(1, Math.abs(dx) / swipeLimit(width)));
+      if (!reduced()) card.style.transform = `translateX(${dx}px) rotate(${Math.max(-10, Math.min(10, dx / width * 22))}deg)`;
+    },
+    reset(spring) {
+      const transform = card.style.transform;
+      clearDrag();
+      if (spring && transform) animateCard([{transform}, {transform:'none'}], 210, 'cubic-bezier(.2,.9,.3,1.15)');
+    }
+  });
 }
 function wireEvents() {
   $('autoAudio').addEventListener('change', () => { audioMuted = !$('autoAudio').checked; saveOptions(); if (audioMuted) stopAudio(); else if (current && !flipped && !$('flashcardsView').hidden && direction !== 'en') playAudio(current.zh); });

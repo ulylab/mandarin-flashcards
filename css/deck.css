@@ -96,3 +96,12 @@ body:has(#flashcardsView:not([hidden])) {overflow-x:clip;background:#f6f6f3}
 @keyframes drawer {from{transform:translateX(-100%)}}
 @keyframes pop {50%{transform:scale(1.24)}}
 @keyframes speaking {to{box-shadow:0 0 0 7px #357a6226}}
+
+/* Keep iOS rubber-banding off the deck. Long answers scroll inside .face. */
+@media (min-height:300px) {
+  html:has(#flashcardsView:not([hidden])),
+  body:has(#flashcardsView:not([hidden])) {overflow:hidden;overscroll-behavior:none}
+}
+#card { -webkit-touch-callout:none }
+#card .face {overscroll-behavior:none}
+#card .face.fits {touch-action:pinch-zoom}
